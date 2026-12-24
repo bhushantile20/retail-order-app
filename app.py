@@ -362,6 +362,14 @@ except Exception as error:
 st.divider()
 st.header("📋 Update Order Status")
 
+
+# ---------------------------------
+# Order Status Management
+# ---------------------------------
+
+st.divider()
+st.header("📋 Update Order Status")
+
 try:
     order_data = read_sql("""
         SELECT
@@ -381,20 +389,21 @@ try:
     else:
         order_ids = order_data["order_id"].tolist()
 
+        # Create lookup dictionary
+        order_labels = {}
+
+        for _, row in order_data.iterrows():
+            order_labels[row["order_id"]] = (
+                f"Order #{row['order_id']} | "
+                f"{row['customer_name']} | "
+                f"{row['order_status']}"
+            )
+
+        # Order selection dropdown
         selected_order = st.selectbox(
             "Select Order",
             options=order_ids,
-            format_func=lambda order_id: (
-                f"Order #{order_id} | "
-                f"{order_data.loc[
-                    order_data['order_id'] == order_id,
-                    'customer_name'
-                ].iloc[0]} | "
-                f"{order_data.loc[
-                    order_data['order_id'] == order_id,
-                    'order_status'
-                ].iloc[0]}"
-            )
+            format_func=lambda order_id: order_labels[order_id]
         )
 
         current_status = order_data.loc[
@@ -444,4 +453,3 @@ try:
 
 except Exception as e:
     st.error(f"Order status update failed: {e}")
-
