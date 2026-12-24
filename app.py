@@ -154,3 +154,202 @@ try:
 except Exception as e:
     st.error("Unable to load retail dashboard.")
     st.exception(e)
+
+
+# ---------------------------------
+# Order Management
+# ---------------------------------
+
+from decimal import Decimal
+
+
+def create_order(customer_id, product_id, quantity):
+
+    with get_connection() as conn:
+
+        with conn.transaction():
+
+            with conn.cursor() as cur:
+
+                # Lock product row to prevent concurrent
+                # orders from overselling available stock.
+                cur.execute("""
+                    SELECT price, stock_quantity, is_active
+                    FROM retail.products
+                    WHERE product_id = %s
+                    FOR UPDATE
+                """, (product_id,))
+
+                product = cur.fetchone()
+
+                if product is None:
+                    raise ValueError("Product not found.")
+
+                price, stock, is_active = product
+
+                if not is_active:
+                    raise ValueError("Product is inactive.")
+
+                if quantity <= 0:
+                    raise ValueError("Quantity must be positive.")
+
+                if stock < quantity:
+                    raise ValueError(
+                        f"Insufficient stock. Available: {stock}"
+                    )
+
+                unit_price = Decimal(str(price))
+                subtotal = unit_price * quantity
+
+                # Create order
+                cur.execute("""
+                    INSERT INTO retail.orders
+                    (
+                        customer_id,
+                        order_date,
+                        order_status,
+                        total_amount,
+                        updated_at
+                    )
+                    VALUES (%s, NOW(), 'PENDING', %s, NOW())
+                    RETURNING order_id
+                """, (customer_id, subtotal))
+
+                order_id = cur.fetchone()[0]
+
+                # Create order item
+                cur.execute("""
+                    INSERT INTO retail.order_items
+                    (
+                        order_id,
+                        product_id,
+                        quantity,
+                        unit_price,
+                        subtotal
+                    )
+                    VALUES (%s, %s, %s, %s, %s)
+                """, (
+                    order_id,
+                    product_id,
+                    quantity,
+                    unit_price,
+                    subtotal
+                ))
+
+                # Reduce inventory
+                cur.execute("""
+                    UPDATE retail.products
+                    SET stock_quantity = stock_quantity - %s,
+                        updated_at = NOW()
+                    WHERE product_id = %s
+                """, (quantity, product_id))
+
+                return order_id
+
+
+# ---------------------------------
+# Create Order UI
+# ---------------------------------
+
+st.divider()
+
+st.header("🛍️ Create New Order")
+
+try:
+
+    customer_data = read_sql("""
+        SELECT customer_id, first_name, last_name
+        FROM retail.customers
+        ORDER BY first_name
+    """)
+
+    product_data = read_sql("""
+        SELECT product_id, product_name, price, stock_quantity
+        FROM retail.products
+        WHERE is_active = TRUE
+        ORDER BY product_name
+    """)
+
+    if customer_data.empty or product_data.empty:
+        st.warning("Customers or active products are unavailable.")
+
+    else:
+
+        customers = {
+            int(row.customer_id):
+            f"{row.first_name} {row.last_name}"
+            for row in customer_data.itertuples()
+        }
+
+        products = {
+            int(row.product_id):
+            {
+                "name": row.product_name,
+                "price": Decimal(str(row.price)),
+                "stock": int(row.stock_quantity)
+            }
+            for row in product_data.itertuples()
+        }
+
+        with st.form("create_order_form"):
+
+            selected_customer = st.selectbox(
+                "Select Customer",
+                options=list(customers.keys()),
+                format_func=lambda x: customers[x]
+            )
+
+            selected_product = st.selectbox(
+                "Select Product",
+                options=list(products.keys()),
+                format_func=lambda x: (
+                    f"{products[x]['name']} | "
+                    f"₹{products[x]['price']:,.2f} | "
+                    f"Stock: {products[x]['stock']}"
+                )
+            )
+
+            quantity = st.number_input(
+                "Quantity",
+                min_value=1,
+                max_value=max(
+                    1, products[selected_product]["stock"]
+                ),
+                value=1,
+                step=1
+            )
+
+            total = products[selected_product]["price"] * quantity
+
+            st.info(f"Order Total: ₹{total:,.2f}")
+
+            submitted = st.form_submit_button(
+                "Place Order",
+                type="primary"
+            )
+
+            if submitted:
+
+                try:
+
+                    order_id = create_order(
+                        selected_customer,
+                        selected_product,
+                        quantity
+                    )
+
+                    st.success(
+                        f"Order #{order_id} created successfully!"
+                    )
+
+                    st.info(
+                        "Inventory has been updated. "
+                        "Refresh the dashboard to see the changes."
+                    )
+
+                except Exception as error:
+                    st.error(f"Order creation failed: {error}")
+
+except Exception as error:
+    st.error(f"Unable to load order form: {error}")
+
