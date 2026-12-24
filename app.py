@@ -353,3 +353,95 @@ try:
 except Exception as error:
     st.error(f"Unable to load order form: {error}")
 
+
+
+# ---------------------------------
+# Order Status Management
+# ---------------------------------
+
+st.divider()
+st.header("📋 Update Order Status")
+
+try:
+    order_data = read_sql("""
+        SELECT
+            o.order_id,
+            c.first_name || ' ' || c.last_name AS customer_name,
+            o.order_status,
+            o.total_amount
+        FROM retail.orders o
+        JOIN retail.customers c
+            ON o.customer_id = c.customer_id
+        ORDER BY o.order_id DESC
+    """)
+
+    if order_data.empty:
+        st.info("No orders available.")
+
+    else:
+        order_ids = order_data["order_id"].tolist()
+
+        selected_order = st.selectbox(
+            "Select Order",
+            options=order_ids,
+            format_func=lambda order_id: (
+                f"Order #{order_id} | "
+                f"{order_data.loc[
+                    order_data['order_id'] == order_id,
+                    'customer_name'
+                ].iloc[0]} | "
+                f"{order_data.loc[
+                    order_data['order_id'] == order_id,
+                    'order_status'
+                ].iloc[0]}"
+            )
+        )
+
+        current_status = order_data.loc[
+            order_data["order_id"] == selected_order,
+            "order_status"
+        ].iloc[0]
+
+        st.write(f"Current Status: **{current_status}**")
+
+        allowed_statuses = [
+            "PENDING",
+            "CONFIRMED",
+            "SHIPPED",
+            "DELIVERED",
+            "CANCELLED"
+        ]
+
+        new_status = st.selectbox(
+            "New Order Status",
+            options=allowed_statuses,
+            index=(
+                allowed_statuses.index(current_status)
+                if current_status in allowed_statuses
+                else 0
+            )
+        )
+
+        if st.button("Update Order Status"):
+
+            if new_status == current_status:
+                st.warning("Order already has this status.")
+
+            else:
+                with get_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("""
+                            UPDATE retail.orders
+                            SET order_status = %s,
+                                updated_at = NOW()
+                            WHERE order_id = %s
+                        """, (new_status, selected_order))
+
+                st.success(
+                    f"Order #{selected_order} updated to "
+                    f"{new_status}."
+                )
+
+except Exception as e:
+    st.error(f"Order status update failed: {e}")
+
